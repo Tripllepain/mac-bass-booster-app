@@ -57,12 +57,12 @@ public enum BassPreset: String, CaseIterable, Identifiable, Codable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .flat: return "Плоский"
-        case .warm: return "Теплий"
-        case .deepBass: return "Глибокий бас"
-        case .club: return "Клуб / Trap"
-        case .macbook: return "Динаміки Mac"
-        case .extreme: return "Максимум"
+        case .flat: return "Flat"
+        case .warm: return "Warm"
+        case .deepBass: return "Deep Bass"
+        case .club: return "Club / Trap"
+        case .macbook: return "Mac Speakers"
+        case .extreme: return "Extreme"
         }
     }
 

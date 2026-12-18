@@ -10,6 +10,10 @@ public struct PopoverContentView: View {
         self.appState = appState
     }
 
+    private var s: AppStrings {
+        appState.strings
+    }
+
     private var activeSampleRate: Double {
         if case .running(_, let sr) = appState.engineStatus {
             return sr
@@ -134,14 +138,15 @@ public struct PopoverContentView: View {
     private var statusSubtitle: String {
         switch appState.engineStatus {
         case .running(let deviceName, let sr):
-            let khz = String(format: "%.1f кГц", sr / 1000.0)
-            return "\(deviceName) · \(khz)"
+            let resolvedName = deviceName ?? s.defaultDeviceFallback
+            let khz = String(format: "%.1f %@", sr / 1000.0, s.khzUnit)
+            return "\(resolvedName) · \(khz)"
         case .stopped:
-            return "Вимкнено"
+            return s.statusStopped
         case .permissionDenied:
-            return "Потрібен дозвіл на запис аудіо"
+            return s.statusPermissionRequired
         case .error:
-            return "Помилка аудіо-рушія"
+            return s.statusEngineError
         }
     }
 
@@ -150,25 +155,25 @@ public struct PopoverContentView: View {
     @ViewBuilder
     private var alertBannerIfNeeded: some View {
         switch appState.engineStatus {
-        case .permissionDenied(let msg), .error(let msg):
+        case .permissionDenied(let issue), .error(let issue):
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
                         .font(.system(size: 13))
-                    Text(msg)
+                    Text(s.message(for: issue))
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.9))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
-                    Button("Налаштування приватності") {
+                    Button(s.privacySettingsButton) {
                         appState.openAudioPrivacySettings()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
-                    Button("Спробувати знову") {
+                    Button(s.tryAgainButton) {
                         appState.startEngine()
                     }
                     .buttonStyle(.bordered)
@@ -190,11 +195,11 @@ public struct PopoverContentView: View {
                 Image(systemName: "speaker.wave.1")
                     .foregroundColor(.cyan)
                     .font(.system(size: 12))
-                Text("Очікування аудіо. Якщо музика грає, перевірте дозвіл «Запис аудіо».")
+                Text(s.noAudioHint)
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.78))
                 Spacer()
-                Button("Доступ") {
+                Button(s.accessButton) {
                     appState.openAudioPrivacySettings()
                 }
                 .buttonStyle(.bordered)
@@ -222,17 +227,17 @@ public struct PopoverContentView: View {
 
             HStack(spacing: 10) {
                 MeterBarView(
-                    label: "Бас",
+                    label: s.meterBass,
                     value: Double(appState.meters.bassEnergy),
                     gradient: [Color.cyan, Color.blue]
                 )
                 MeterBarView(
-                    label: "Вихід",
+                    label: s.meterOutput,
                     value: Double(appState.meters.outputPeak),
                     gradient: [Color.green, Color.yellow, Color.red]
                 )
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("Лімітер")
+                    Text(s.meterLimiter)
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundColor(.white.opacity(0.55))
                     Text(String(format: "%.1f dB", appState.meters.gainReductionDB))
@@ -259,7 +264,7 @@ public struct PopoverContentView: View {
                         Button {
                             appState.applyPreset(preset)
                         } label: {
-                            Text(preset.displayName)
+                            Text(s.presetName(preset))
                                 .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
@@ -294,7 +299,7 @@ public struct PopoverContentView: View {
     private var slidersSection: some View {
         VStack(spacing: 6) {
             ParameterSliderRow(
-                title: "Підсилення басу",
+                title: s.sliderBassBoost,
                 valueText: String(format: "+%.1f dB", appState.parameters.bassGainDB),
                 value: Binding(
                     get: { appState.parameters.bassGainDB },
@@ -306,7 +311,7 @@ public struct PopoverContentView: View {
             )
 
             ParameterSliderRow(
-                title: "Частота зрізу",
+                title: s.sliderCutoff,
                 valueText: "\(Int(appState.parameters.bassFrequencyHz.rounded())) Hz",
                 value: Binding(
                     get: { appState.parameters.bassFrequencyHz },
@@ -318,7 +323,7 @@ public struct PopoverContentView: View {
             )
 
             ParameterSliderRow(
-                title: "Саб-бас удар (55 Hz)",
+                title: s.sliderSubPunch,
                 valueText: String(format: "+%.1f dB", appState.parameters.subPunchDB),
                 value: Binding(
                     get: { appState.parameters.subPunchDB },
@@ -330,7 +335,7 @@ public struct PopoverContentView: View {
             )
 
             ParameterSliderRow(
-                title: "Преамп (запас гучності)",
+                title: s.sliderPreamp,
                 valueText: String(format: "%.1f dB", appState.parameters.preampDB),
                 value: Binding(
                     get: { appState.parameters.preampDB },
@@ -359,10 +364,10 @@ public struct PopoverContentView: View {
         VStack(spacing: 6) {
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Чистий вокал (Anti-Mud)")
+                    Text(s.toggleAntiMudTitle)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.white)
-                    Text("Прибирає «бубніння» на 260 Hz")
+                    Text(s.toggleAntiMudSubtitle)
                         .font(.system(size: 9.5))
                         .foregroundColor(.white.opacity(0.5))
                 }
@@ -380,10 +385,10 @@ public struct PopoverContentView: View {
 
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Розумний лімітер")
+                    Text(s.toggleLimiterTitle)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.white)
-                    Text("Захист від кліпінгу та хрипу")
+                    Text(s.toggleLimiterSubtitle)
                         .font(.system(size: 9.5))
                         .foregroundColor(.white.opacity(0.5))
                 }
@@ -400,7 +405,7 @@ public struct PopoverContentView: View {
             Divider().overlay(Color.white.opacity(0.08))
 
             HStack {
-                Text("Сабсонік-фільтр")
+                Text(s.subsonicFilter)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
                 Spacer()
@@ -441,7 +446,7 @@ public struct PopoverContentView: View {
             Button {
                 appState.resetToDefault()
             } label: {
-                Label("Скинути", systemImage: "arrow.counterclockwise")
+                Label(s.resetButton, systemImage: "arrow.counterclockwise")
                     .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.bordered)
@@ -449,13 +454,61 @@ public struct PopoverContentView: View {
 
             Spacer()
 
-            Button("Вийти") {
+            languageSwitcher
+
+            Spacer()
+
+            Button(s.quitButton) {
                 appState.shutdown()
                 NSApplication.shared.terminate(nil)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
+    }
+
+    private var languageSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(AppLanguage.allCases) { lang in
+                let isSelected = appState.language == lang
+                Button {
+                    appState.language = lang
+                } label: {
+                    Text(lang.shortLabel)
+                        .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: .rounded))
+                        .foregroundColor(isSelected ? .white : .white.opacity(0.65))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            Capsule()
+                                .fill(
+                                    isSelected
+                                        ? Color(red: 0.20, green: 0.62, blue: 0.94).opacity(0.55)
+                                        : Color.clear
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .stroke(
+                                            isSelected ? Color.cyan.opacity(0.75) : Color.clear,
+                                            lineWidth: 0.8
+                                        )
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(lang.nativeName)
+                .help(lang.nativeName)
+            }
+        }
+        .padding(2)
+        .background(
+            Capsule()
+                .fill(Color.white.opacity(0.06))
+                .overlay(
+                    Capsule()
+                        .stroke(Color.white.opacity(0.09), lineWidth: 0.8)
+                )
+        )
     }
 }
 

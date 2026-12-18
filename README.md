@@ -16,8 +16,9 @@
   - **Sub-Bass Punch (`55 Hz`)**: `0` to `+8 dB` peaking boost for extra low-end impact.
   - **Anti-Mud (`260 Hz`)**: optional `-2.5 dB` cut to keep vocals and mids clean.
   - **Preamp (`-12` – `0 dB`)** and **Smart Peak Limiter** to prevent digital clipping and distortion.
-- **6 built-in presets**: Flat, Warm, Deep Bass, Club / Trap, Mac Speakers, and Extreme *(the UI is currently localized in Ukrainian)*.
-- **Live visualization**: logarithmic `20 Hz – 20 kHz` EQ magnitude curve plus real-time bass energy, output peak, and limiter gain-reduction meters.
+- **6 built-in presets**: Flat, Warm, Deep Bass, Club / Trap, Mac Speakers, and Extreme.
+- **Bilingual UI**: English by default with instant switching to Ukrainian (`EN | UA`) in the popover footer.
+- **Live visualization**: logarithmic `20 Hz – 20 kHz` EQ curve and real-time bass energy, output peak, and limiter gain-reduction meters.
 - **Seamless device handling**: automatically follows default output device switches (built-in speakers, headphones, external DACs) and excludes its own process to prevent feedback loops.
 
 ### Requirements
@@ -33,7 +34,7 @@ open build/BassBooster.app
 ```
 
 > [!NOTE]
-> On first enable, macOS will ask for **System Audio Recording Only** permission (*System Settings → Privacy & Security → System Audio Recording Only*). After granting access, click **«Спробувати знову»** (*Try again*) in the BassBooster popover if needed.
+> On first enable, macOS will ask for **System Audio Recording Only** permission (*System Settings → Privacy & Security → System Audio Recording Only*). After granting access, click **Try Again** in the BassBooster popover if needed.
 
 ### Running Tests
 
@@ -73,6 +74,7 @@ BassBooster/
   - **Чистий вокал (Anti-Mud)**: опціональне приглушення `-2.5 dB` на `260 Hz`, щоб прибрати «бубніння».
   - **Преамп (`-12` – `0 dB`)** та **розумний піковий лімітер** для захисту від кліпінгу й хрипу.
 - **6 вбудованих пресетів**: *Плоский*, *Теплий*, *Глибокий бас*, *Клуб / Trap*, *Динаміки Mac*, *Максимум*.
+- **Двомовний інтерфейс**: англійська за замовчуванням із миттєвим перемиканням на українську (`EN | UA`) у нижній панелі програми.
 - **Візуалізація наживо**: логарифмічна крива АЧХ `20 Hz – 20 kHz` і індикатори рівня басу, виходу та спрацювання лімітера в реальному часі.
 - **Автоматична робота з пристроями**: підхоплює зміну пристрою виведення за замовчуванням (вбудовані динаміки, навушники, зовнішні DAC) та виключає власний процес із перехоплення, щоб уникнути петлі зворотного зв'язку.
 
