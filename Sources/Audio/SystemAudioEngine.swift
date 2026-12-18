@@ -1,11 +1,25 @@
 import CoreAudio
 import Foundation
 
+public enum EngineIssue: Equatable, Sendable {
+    case permissionRequired
+    case tapCreationFailed(OSStatus)
+    case processExclusionFailed
+    case aggregateCreationFailed(OSStatus)
+    case ioProcRegistrationFailed(OSStatus)
+    case startFailed(OSStatus)
+    case noDefaultOutputDevice
+    case missingProperty(String)
+    case outputDeviceLookupFailed(OSStatus)
+    case deviceUIDLookupFailed(OSStatus)
+    case unexpected(String)
+}
+
 public enum EngineStatus: Equatable, Sendable {
     case stopped
-    case running(deviceName: String, sampleRate: Double)
-    case permissionDenied(String)
-    case error(String)
+    case running(deviceName: String?, sampleRate: Double)
+    case permissionDenied(EngineIssue)
+    case error(EngineIssue)
 }
 
 /// Real-time Core Audio IOProc callback.
@@ -230,7 +244,7 @@ public final class SystemAudioEngine: @unchecked Sendable {
                 desc.bundleIDs = [bundleID]
                 tapDescription = desc
             } else {
-                status = .error("Не вдалося ідентифікувати процес для безпечного виключення петлі зворотного зв'язку.")
+                status = .error(.processExclusionFailed)
                 return
             }
 
@@ -277,7 +291,7 @@ public final class SystemAudioEngine: @unchecked Sendable {
             )
             guard aggStatus == noErr, createdAggID != kAudioObjectUnknown else {
                 tearDownAudioPipeline()
-                status = .error("Не вдалося створити віртуальний аудіо-міст (OSStatus: \(aggStatus)).")
+                status = .error(.aggregateCreationFailed(aggStatus))
                 return
             }
             aggregateDeviceID = createdAggID
@@ -302,7 +316,7 @@ public final class SystemAudioEngine: @unchecked Sendable {
             )
             guard procStatus == noErr, let validProcID = createdProcID else {
                 tearDownAudioPipeline()
-                status = .error("Не вдалося зареєструвати аудіо-обробник (OSStatus: \(procStatus)).")
+                status = .error(.ioProcRegistrationFailed(procStatus))
                 return
             }
             ioProcID = validProcID
@@ -316,9 +330,21 @@ public final class SystemAudioEngine: @unchecked Sendable {
             isIOStarted = true
             dspBridge.setOutputMuted(false)
             status = .running(deviceName: outputName, sampleRate: sampleRate)
+        } catch let coreError as CoreAudioError {
+            tearDownAudioPipeline()
+            switch coreError {
+            case .outputDeviceLookupFailed(let code):
+                status = .error(.outputDeviceLookupFailed(code))
+            case .deviceUIDLookupFailed(let code):
+                status = .error(.deviceUIDLookupFailed(code))
+            case .noDefaultOutputDevice:
+                status = .error(.noDefaultOutputDevice)
+            case .missingProperty(let detail):
+                status = .error(.missingProperty(detail))
+            }
         } catch {
             tearDownAudioPipeline()
-            status = .error(error.localizedDescription)
+            status = .error(.unexpected(error.localizedDescription))
         }
     }
 
@@ -442,18 +468,12 @@ public final class SystemAudioEngine: @unchecked Sendable {
     private func interpretTapCreationFailure(status: OSStatus) -> EngineStatus {
         // Common Core Audio permission / entitlement denial codes
         if status == kAudioHardwareNotRunningError || status == -66748 || status == 2003329396 /* '!hog' */ {
-            return .permissionDenied(
-                "Потрібен дозвіл macOS на запис системного аудіо (System Audio Recording Only). Натисніть «Налаштування приватності»."
-            )
+            return .permissionDenied(.permissionRequired)
         }
-        return .permissionDenied(
-            "Не вдалося створити системний аудіо-перехоплювач (OSStatus: \(status)). Перевірте дозвіл у Системних параметрах → Приватність і безпека → Запис аудіо."
-        )
+        return .permissionDenied(.tapCreationFailed(status))
     }
 
     private func interpretStartFailure(status: OSStatus) -> EngineStatus {
-        return .error(
-            "Не вдалося запустити аудіопотік (OSStatus: \(status)). Перевірте дозвіл на запис аудіо або пристрій виведення."
-        )
+        return .error(.startFailed(status))
     }
 }

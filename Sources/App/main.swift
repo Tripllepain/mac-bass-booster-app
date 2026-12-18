@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let button = statusItem.button {
             button.target = self
             button.action = #selector(togglePopover(_:))
-            button.toolTip = "BassBooster — Підсилення басів"
+            button.toolTip = appState.strings.statusBarTooltip
         }
         updateStatusIcon(isActive: false)
 
@@ -33,6 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         appState.onStatusIconNeedsUpdate = { [weak self] active in
             self?.updateStatusIcon(isActive: active)
+        }
+        appState.onLanguageChange = { [weak self] _ in
+            self?.updateStatusTooltip()
         }
 
         installSignalHandlers()
@@ -56,6 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             NSApp.activate(ignoringOtherApps: true)
         }
+    }
+
+    private func updateStatusTooltip() {
+        statusItem?.button?.toolTip = appState.strings.statusBarTooltip
     }
 
     private func updateStatusIcon(isActive: Bool) {

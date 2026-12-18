@@ -13,13 +13,24 @@ public final class AppState: ObservableObject {
     }
 
     @Published public var selectedPreset: BassPreset?
+    @Published public var language: AppLanguage {
+        didSet {
+            saveLanguage()
+            onLanguageChange?(language)
+        }
+    }
     @Published public var maxPopoverHeight: CGFloat = 760
     @Published public var contentHeight: CGFloat = 0
     @Published public private(set) var engineStatus: EngineStatus = .stopped
     @Published public private(set) var meters: MeterSnapshot = .zero
     @Published public private(set) var isEngineActive: Bool = false
 
+    public var strings: AppStrings {
+        AppStrings(language: language)
+    }
+
     public var onStatusIconNeedsUpdate: ((Bool) -> Void)?
+    public var onLanguageChange: ((AppLanguage) -> Void)?
 
     private let engine: SystemAudioEngine
     private var meterTimer: Timer?
@@ -27,10 +38,13 @@ public final class AppState: ObservableObject {
     @Published public private(set) var showNoAudioHint: Bool = false
 
     private static let parametersKey = "BassBooster.DSPParameters.v1"
+    private static let languageKey = "BassBooster.AppLanguage.v1"
 
     public init() {
         let initialParams = Self.loadParameters()
+        let initialLanguage = Self.loadLanguage()
         self.parameters = initialParams
+        self.language = initialLanguage
         self.selectedPreset = Self.matchingPreset(for: initialParams)
         self.engine = SystemAudioEngine(parameters: initialParams)
 
@@ -175,6 +189,18 @@ public final class AppState: ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: Self.parametersKey),
               let decoded = try? JSONDecoder().decode(DSPParameters.self, from: data) else {
             return .default
+        }
+        return decoded
+    }
+
+    private func saveLanguage() {
+        UserDefaults.standard.set(language.rawValue, forKey: Self.languageKey)
+    }
+
+    private static func loadLanguage() -> AppLanguage {
+        guard let raw = UserDefaults.standard.string(forKey: Self.languageKey),
+              let decoded = AppLanguage(rawValue: raw) else {
+            return .english
         }
         return decoded
     }

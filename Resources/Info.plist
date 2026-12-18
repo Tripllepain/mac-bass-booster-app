@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>uk</string>
+    <string>en</string>
     <key>CFBundleExecutable</key>
     <string>BassBooster</string>
     <key>CFBundleIdentifier</key>
@@ -27,6 +27,6 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>BassBooster перехоплює системний звук для підсилення басів у реальному часі без сторонніх драйверів.</string>
+    <string>BassBooster captures system audio to enhance bass in real time without third-party audio drivers.</string>
 </dict>
 </plist>

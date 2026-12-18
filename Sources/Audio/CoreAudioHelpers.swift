@@ -1,19 +1,22 @@
 import CoreAudio
 import Foundation
 
-public enum CoreAudioError: LocalizedError {
-    case osStatus(OSStatus, context: String)
+public enum CoreAudioError: LocalizedError, Equatable, Sendable {
+    case outputDeviceLookupFailed(OSStatus)
+    case deviceUIDLookupFailed(OSStatus)
     case noDefaultOutputDevice
     case missingProperty(String)
 
     public var errorDescription: String? {
         switch self {
-        case .osStatus(let status, let context):
-            return "\(context) (OSStatus: \(status))"
+        case .outputDeviceLookupFailed(let status):
+            return "Failed to get default output device (OSStatus: \(status))."
+        case .deviceUIDLookupFailed(let status):
+            return "Failed to get output device UID (OSStatus: \(status))."
         case .noDefaultOutputDevice:
-            return "Не знайдено пристрій виведення звуку за замовчуванням."
+            return "No default audio output device found."
         case .missingProperty(let detail):
-            return "Не вдалося прочитати параметр Core Audio: \(detail)"
+            return "Failed to read Core Audio property: \(detail)."
         }
     }
 }
@@ -36,7 +39,7 @@ public enum CoreAudioHelpers {
             &deviceID
         )
         guard status == noErr else {
-            throw CoreAudioError.osStatus(status, context: "Помилка отримання пристрою виведення")
+            throw CoreAudioError.outputDeviceLookupFailed(status)
         }
         guard deviceID != kAudioObjectUnknown else {
             throw CoreAudioError.noDefaultOutputDevice
@@ -56,7 +59,7 @@ public enum CoreAudioHelpers {
             AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, uidPtr)
         }
         guard status == noErr else {
-            throw CoreAudioError.osStatus(status, context: "Помилка отримання UID пристрою")
+            throw CoreAudioError.deviceUIDLookupFailed(status)
         }
         let result = uid as String
         guard !result.isEmpty else {
@@ -65,7 +68,7 @@ public enum CoreAudioHelpers {
         return result
     }
 
-    public static func deviceName(for deviceID: AudioDeviceID) -> String {
+    public static func deviceName(for deviceID: AudioDeviceID) -> String? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioObjectPropertyName,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -80,7 +83,7 @@ public enum CoreAudioHelpers {
             let s = name as String
             if !s.isEmpty { return s }
         }
-        return "Динаміки Mac"
+        return nil
     }
 
     public static func nominalSampleRate(for deviceID: AudioDeviceID) -> Double {
