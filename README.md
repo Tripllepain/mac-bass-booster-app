@@ -52,7 +52,9 @@ BassBooster/
 │   ├── UI/         # SwiftUI menu bar popover, EQ curve, and AppState
 │   └── App/        # NSApplicationDelegate, status bar item, and entry point
 ├── Resources/
-│   └── Info.plist  # Bundle metadata and NSAudioCaptureUsageDescription
+│   ├── AppIcon.icns        # macOS application icon
+│   ├── generate_icon.swift # CoreGraphics icon generator script
+│   └── Info.plist          # Bundle metadata and NSAudioCaptureUsageDescription
 ├── Tests/
 │   └── DSPTests.swift
 ├── build_app.sh    # Builds and ad-hoc signs build/BassBooster.app
@@ -109,7 +111,9 @@ BassBooster/
 │   ├── UI/         # SwiftUI інтерфейс для трею, крива EQ та AppState
 │   └── App/        # NSApplicationDelegate, іконка в меню-барі та точка входу
 ├── Resources/
-│   └── Info.plist  # Метадані бандлу та NSAudioCaptureUsageDescription
+│   ├── AppIcon.icns        # Іконка застосунку macOS
+│   ├── generate_icon.swift # Скрипт генерації іконки на CoreGraphics
+│   └── Info.plist          # Метадані бандлу та NSAudioCaptureUsageDescription
 ├── Tests/
 │   └── DSPTests.swift
 ├── build_app.sh    # Збірка та ad-hoc підпис build/BassBooster.app

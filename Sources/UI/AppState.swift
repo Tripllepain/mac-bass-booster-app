@@ -35,6 +35,7 @@ public final class AppState: ObservableObject {
     private let engine: SystemAudioEngine
     private var meterTimer: Timer?
     private var activeStartDate: Date?
+    private var hasConfirmedAudioInSession: Bool = false
     @Published public private(set) var showNoAudioHint: Bool = false
 
     private static let parametersKey = "BassBooster.DSPParameters.v1"
@@ -118,7 +119,14 @@ public final class AppState: ObservableObject {
             activeStartDate = Date()
             showNoAudioHint = false
             startMeterTimer()
-        case .stopped, .permissionDenied, .error:
+        case .permissionDenied:
+            running = false
+            activeStartDate = nil
+            hasConfirmedAudioInSession = false
+            showNoAudioHint = false
+            meters = .zero
+            stopMeterTimer()
+        case .stopped, .error:
             running = false
             activeStartDate = nil
             showNoAudioHint = false
@@ -136,19 +144,30 @@ public final class AppState: ObservableObject {
                 guard let self else { return }
                 let latest = self.engine.dspBridge.readMeters()
                 // Smooth visual decay while keeping transients snappy
-                let smoothedPeak = max(latest.outputPeak, self.meters.outputPeak * 0.78)
-                let smoothedBass = max(latest.bassEnergy, self.meters.bassEnergy * 0.82)
-                self.meters = MeterSnapshot(
+                let rawSmoothedPeak = max(latest.outputPeak, self.meters.outputPeak * 0.78)
+                let rawSmoothedBass = max(latest.bassEnergy, self.meters.bassEnergy * 0.82)
+                let smoothedPeak: Float = rawSmoothedPeak < 1e-4 ? 0.0 : rawSmoothedPeak
+                let smoothedBass: Float = rawSmoothedBass < 1e-4 ? 0.0 : rawSmoothedBass
+                let nextMeters = MeterSnapshot(
                     outputPeak: smoothedPeak,
                     bassEnergy: smoothedBass,
                     gainReductionDB: latest.gainReductionDB,
                     isReceivingAudio: latest.isReceivingAudio
                 )
+                if nextMeters != self.meters {
+                    self.meters = nextMeters
+                }
                 if latest.isReceivingAudio {
-                    self.showNoAudioHint = false
-                } else if let started = self.activeStartDate,
+                    self.hasConfirmedAudioInSession = true
+                    if self.showNoAudioHint {
+                        self.showNoAudioHint = false
+                    }
+                } else if !self.hasConfirmedAudioInSession,
+                          let started = self.activeStartDate,
                           Date().timeIntervalSince(started) > 3.0 {
-                    self.showNoAudioHint = true
+                    if !self.showNoAudioHint {
+                        self.showNoAudioHint = true
+                    }
                 }
             }
         }
