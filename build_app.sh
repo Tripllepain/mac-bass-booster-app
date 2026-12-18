@@ -32,10 +32,12 @@ swiftc -O \
   Sources/App/main.swift
 
 cp Resources/Info.plist "$CONTENTS_DIR/Info.plist"
+cp Resources/AppIcon.icns "$RESOURCES_DIR/AppIcon.icns"
 plutil -lint "$CONTENTS_DIR/Info.plist"
 
 echo "Signing BassBooster.app (ad-hoc)..."
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
+touch "$APP_DIR"
 
 echo "Build succeeded: $APP_DIR"
