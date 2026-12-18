@@ -1,0 +1,181 @@
+import AppKit
+import Combine
+import Foundation
+
+@MainActor
+public final class AppState: ObservableObject {
+    @Published public var parameters: DSPParameters {
+        didSet {
+            saveParameters()
+            engine.updateParameters(parameters)
+            syncMatchedPreset()
+        }
+    }
+
+    @Published public var selectedPreset: BassPreset?
+    @Published public var maxPopoverHeight: CGFloat = 760
+    @Published public var contentHeight: CGFloat = 0
+    @Published public private(set) var engineStatus: EngineStatus = .stopped
+    @Published public private(set) var meters: MeterSnapshot = .zero
+    @Published public private(set) var isEngineActive: Bool = false
+
+    public var onStatusIconNeedsUpdate: ((Bool) -> Void)?
+
+    private let engine: SystemAudioEngine
+    private var meterTimer: Timer?
+    private var activeStartDate: Date?
+    @Published public private(set) var showNoAudioHint: Bool = false
+
+    private static let parametersKey = "BassBooster.DSPParameters.v1"
+
+    public init() {
+        let initialParams = Self.loadParameters()
+        self.parameters = initialParams
+        self.selectedPreset = Self.matchingPreset(for: initialParams)
+        self.engine = SystemAudioEngine(parameters: initialParams)
+
+        self.engine.onStatusChange = { [weak self] newStatus in
+            Task { @MainActor [weak self] in
+                self?.handleStatusChange(newStatus)
+            }
+        }
+    }
+
+    public func startOnLaunchIfNeeded() {
+        if parameters.isEnabled {
+            startEngine()
+        }
+    }
+
+    public func toggleEngine() {
+        if isEngineActive {
+            stopEngine()
+        } else {
+            if !parameters.isEnabled {
+                parameters.isEnabled = true
+            }
+            startEngine()
+        }
+    }
+
+    public func startEngine() {
+        engine.start()
+    }
+
+    public func stopEngine() {
+        engine.stop()
+    }
+
+    public func applyPreset(_ preset: BassPreset) {
+        var next = preset.parameters
+        next.isEnabled = true
+        parameters = next
+        selectedPreset = preset
+        if !isEngineActive {
+            startEngine()
+        }
+    }
+
+    public func resetToDefault() {
+        parameters = .default
+        selectedPreset = Self.matchingPreset(for: .default)
+        if !isEngineActive {
+            startEngine()
+        }
+    }
+
+    public func openAudioPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func shutdown() {
+        stopMeterTimer()
+        engine.stopSync()
+    }
+
+    private func handleStatusChange(_ newStatus: EngineStatus) {
+        engineStatus = newStatus
+        let running: Bool
+        switch newStatus {
+        case .running:
+            running = true
+            activeStartDate = Date()
+            showNoAudioHint = false
+            startMeterTimer()
+        case .stopped, .permissionDenied, .error:
+            running = false
+            activeStartDate = nil
+            showNoAudioHint = false
+            meters = .zero
+            stopMeterTimer()
+        }
+        isEngineActive = running
+        onStatusIconNeedsUpdate?(running)
+    }
+
+    private func startMeterTimer() {
+        stopMeterTimer()
+        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let latest = self.engine.dspBridge.readMeters()
+                // Smooth visual decay while keeping transients snappy
+                let smoothedPeak = max(latest.outputPeak, self.meters.outputPeak * 0.78)
+                let smoothedBass = max(latest.bassEnergy, self.meters.bassEnergy * 0.82)
+                self.meters = MeterSnapshot(
+                    outputPeak: smoothedPeak,
+                    bassEnergy: smoothedBass,
+                    gainReductionDB: latest.gainReductionDB,
+                    isReceivingAudio: latest.isReceivingAudio
+                )
+                if latest.isReceivingAudio {
+                    self.showNoAudioHint = false
+                } else if let started = self.activeStartDate,
+                          Date().timeIntervalSince(started) > 3.0 {
+                    self.showNoAudioHint = true
+                }
+            }
+        }
+    }
+
+    private func stopMeterTimer() {
+        meterTimer?.invalidate()
+        meterTimer = nil
+    }
+
+    private func syncMatchedPreset() {
+        selectedPreset = Self.matchingPreset(for: parameters)
+    }
+
+    private static func matchingPreset(for params: DSPParameters) -> BassPreset? {
+        for preset in BassPreset.allCases {
+            var p = preset.parameters
+            p.isEnabled = params.isEnabled
+            if abs(p.bassGainDB - params.bassGainDB) < 0.05 &&
+                abs(p.bassFrequencyHz - params.bassFrequencyHz) < 0.5 &&
+                abs(p.subPunchDB - params.subPunchDB) < 0.05 &&
+                p.antiMudEnabled == params.antiMudEnabled &&
+                abs(p.preampDB - params.preampDB) < 0.05 &&
+                abs(p.hpfFrequencyHz - params.hpfFrequencyHz) < 0.5 {
+                return preset
+            }
+        }
+        return nil
+    }
+
+    private func saveParameters() {
+        if let data = try? JSONEncoder().encode(parameters) {
+            UserDefaults.standard.set(data, forKey: Self.parametersKey)
+        }
+    }
+
+    private static func loadParameters() -> DSPParameters {
+        guard let data = UserDefaults.standard.data(forKey: Self.parametersKey),
+              let decoded = try? JSONDecoder().decode(DSPParameters.self, from: data) else {
+            return .default
+        }
+        return decoded
+    }
+}

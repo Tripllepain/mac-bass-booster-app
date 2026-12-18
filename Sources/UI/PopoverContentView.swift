@@ -1,0 +1,535 @@
+import AppKit
+import SwiftUI
+
+public struct PopoverContentView: View {
+    @ObservedObject public var appState: AppState
+
+    private let popoverWidth: CGFloat = 364
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var activeSampleRate: Double {
+        if case .running(_, let sr) = appState.engineStatus {
+            return sr
+        }
+        return 48000.0
+    }
+
+    public var body: some View {
+        let needsScroll = appState.contentHeight > appState.maxPopoverHeight
+        Group {
+            if needsScroll {
+                ScrollView(.vertical, showsIndicators: true) {
+                    mainContent
+                }
+                .frame(width: popoverWidth, height: appState.maxPopoverHeight)
+            } else {
+                mainContent
+            }
+        }
+        .onPreferenceChange(ContentHeightKey.self) { newHeight in
+            if abs(newHeight - appState.contentHeight) > 0.5 {
+                Task { @MainActor in
+                    appState.contentHeight = newHeight
+                }
+            }
+        }
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(red: 0.08, green: 0.09, blue: 0.13),
+                    Color(red: 0.05, green: 0.06, blue: 0.09)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .preferredColorScheme(.dark)
+    }
+
+    private var mainContent: some View {
+        VStack(spacing: 8) {
+            headerSection
+            alertBannerIfNeeded
+            eqAndMetersSection
+            presetsSection
+            slidersSection
+            togglesSection
+            footerSection
+        }
+        .padding(12)
+        .frame(width: popoverWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: ContentHeightKey.self, value: proxy.size.height)
+            }
+        )
+    }
+
+    // MARK: - Header
+
+    private var headerSection: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.18, green: 0.72, blue: 0.95),
+                                Color(red: 0.36, green: 0.34, blue: 0.95)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 30, height: 30)
+                Image(systemName: "hifispeaker.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("BassBooster")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 7, height: 7)
+                    Text(statusSubtitle)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.68))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { appState.isEngineActive },
+                set: { _ in appState.toggleEngine() }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+        }
+    }
+
+    private var statusDotColor: Color {
+        switch appState.engineStatus {
+        case .running:
+            return Color(red: 0.22, green: 0.90, blue: 0.52)
+        case .stopped:
+            return Color.gray
+        case .permissionDenied, .error:
+            return Color(red: 1.0, green: 0.42, blue: 0.35)
+        }
+    }
+
+    private var statusSubtitle: String {
+        switch appState.engineStatus {
+        case .running(let deviceName, let sr):
+            let khz = String(format: "%.1f кГц", sr / 1000.0)
+            return "\(deviceName) · \(khz)"
+        case .stopped:
+            return "Вимкнено"
+        case .permissionDenied:
+            return "Потрібен дозвіл на запис аудіо"
+        case .error:
+            return "Помилка аудіо-рушія"
+        }
+    }
+
+    // MARK: - Alert / Permission Banner
+
+    @ViewBuilder
+    private var alertBannerIfNeeded: some View {
+        switch appState.engineStatus {
+        case .permissionDenied(let msg), .error(let msg):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                        .font(.system(size: 13))
+                    Text(msg)
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Button("Налаштування приватності") {
+                        appState.openAudioPrivacySettings()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button("Спробувати знову") {
+                        appState.startEngine()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.orange.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+                    )
+            )
+        case .running where appState.showNoAudioHint:
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.wave.1")
+                    .foregroundColor(.cyan)
+                    .font(.system(size: 12))
+                Text("Очікування аудіо. Якщо музика грає, перевірте дозвіл «Запис аудіо».")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.78))
+                Spacer()
+                Button("Доступ") {
+                    appState.openAudioPrivacySettings()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(8)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+            )
+        default:
+            EmptyView()
+        }
+    }
+
+    // MARK: - EQ Curve + Live Meters
+
+    private var eqAndMetersSection: some View {
+        VStack(spacing: 6) {
+            EQCurveView(
+                parameters: appState.parameters,
+                sampleRate: activeSampleRate,
+                isEngineActive: appState.isEngineActive
+            )
+
+            HStack(spacing: 10) {
+                MeterBarView(
+                    label: "Бас",
+                    value: Double(appState.meters.bassEnergy),
+                    gradient: [Color.cyan, Color.blue]
+                )
+                MeterBarView(
+                    label: "Вихід",
+                    value: Double(appState.meters.outputPeak),
+                    gradient: [Color.green, Color.yellow, Color.red]
+                )
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("Лімітер")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.55))
+                    Text(String(format: "%.1f dB", appState.meters.gainReductionDB))
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(appState.meters.gainReductionDB < -0.2 ? .orange : .white.opacity(0.75))
+                }
+                .frame(width: 58, alignment: .trailing)
+            }
+        }
+    }
+
+    // MARK: - Presets
+
+    private var presetsSection: some View {
+        let rows = [
+            Array(BassPreset.allCases.prefix(3)),
+            Array(BassPreset.allCases.dropFirst(3))
+        ]
+        return VStack(spacing: 5) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: 5) {
+                    ForEach(row) { preset in
+                        let isSelected = appState.selectedPreset == preset
+                        Button {
+                            appState.applyPreset(preset)
+                        } label: {
+                            Text(preset.displayName)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .foregroundColor(isSelected ? .white : .white.opacity(0.78))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(
+                                            isSelected
+                                                ? Color(red: 0.20, green: 0.62, blue: 0.94).opacity(0.45)
+                                                : Color.white.opacity(0.06)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .stroke(
+                                                    isSelected ? Color.cyan.opacity(0.8) : Color.white.opacity(0.08),
+                                                    lineWidth: 1
+                                                )
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Sliders
+
+    private var slidersSection: some View {
+        VStack(spacing: 6) {
+            ParameterSliderRow(
+                title: "Підсилення басу",
+                valueText: String(format: "+%.1f dB", appState.parameters.bassGainDB),
+                value: Binding(
+                    get: { appState.parameters.bassGainDB },
+                    set: { appState.parameters.bassGainDB = $0 }
+                ),
+                range: 0...15,
+                step: 0.5,
+                accent: .cyan
+            )
+
+            ParameterSliderRow(
+                title: "Частота зрізу",
+                valueText: "\(Int(appState.parameters.bassFrequencyHz.rounded())) Hz",
+                value: Binding(
+                    get: { appState.parameters.bassFrequencyHz },
+                    set: { appState.parameters.bassFrequencyHz = $0 }
+                ),
+                range: 45...180,
+                step: 5,
+                accent: .blue
+            )
+
+            ParameterSliderRow(
+                title: "Саб-бас удар (55 Hz)",
+                valueText: String(format: "+%.1f dB", appState.parameters.subPunchDB),
+                value: Binding(
+                    get: { appState.parameters.subPunchDB },
+                    set: { appState.parameters.subPunchDB = $0 }
+                ),
+                range: 0...8,
+                step: 0.5,
+                accent: .indigo
+            )
+
+            ParameterSliderRow(
+                title: "Преамп (запас гучності)",
+                valueText: String(format: "%.1f dB", appState.parameters.preampDB),
+                value: Binding(
+                    get: { appState.parameters.preampDB },
+                    set: { appState.parameters.preampDB = $0 }
+                ),
+                range: -12...0,
+                step: 0.5,
+                accent: .teal
+            )
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                )
+        )
+    }
+
+    // MARK: - Extra Toggles & HPF
+
+    private var togglesSection: some View {
+        VStack(spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Чистий вокал (Anti-Mud)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white)
+                    Text("Прибирає «бубніння» на 260 Hz")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.white.opacity(0.5))
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { appState.parameters.antiMudEnabled },
+                    set: { appState.parameters.antiMudEnabled = $0 }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+            }
+
+            Divider().overlay(Color.white.opacity(0.08))
+
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Розумний лімітер")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white)
+                    Text("Захист від кліпінгу та хрипу")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.white.opacity(0.5))
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { appState.parameters.limiterEnabled },
+                    set: { appState.parameters.limiterEnabled = $0 }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+            }
+
+            Divider().overlay(Color.white.opacity(0.08))
+
+            HStack {
+                Text("Сабсонік-фільтр")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.85))
+                Spacer()
+                Picker("", selection: Binding(
+                    get: {
+                        let hz = appState.parameters.hpfFrequencyHz
+                        if hz >= 48 { return 55.0 }
+                        if hz >= 34 { return 40.0 }
+                        return 25.0
+                    },
+                    set: { appState.parameters.hpfFrequencyHz = $0 }
+                )) {
+                    Text("25 Hz").tag(25.0)
+                    Text("40 Hz").tag(40.0)
+                    Text("55 Hz").tag(55.0)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 165)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                )
+        )
+    }
+
+    // MARK: - Footer
+
+    private var footerSection: some View {
+        HStack {
+            Button {
+                appState.resetToDefault()
+            } label: {
+                Label("Скинути", systemImage: "arrow.counterclockwise")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Spacer()
+
+            Button("Вийти") {
+                appState.shutdown()
+                NSApplication.shared.terminate(nil)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+    }
+}
+
+private struct ContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct ParameterSliderRow: View {
+    let title: String
+    let valueText: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let accent: Color
+
+    private var snappedBinding: Binding<Double> {
+        Binding(
+            get: { value },
+            set: { newVal in
+                let snapped = (newVal / step).rounded() * step
+                value = min(max(snapped, range.lowerBound), range.upperBound)
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 2) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                Text(valueText)
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.cyan)
+            }
+            Slider(value: snappedBinding, in: range)
+                .tint(accent)
+                .controlSize(.small)
+        }
+    }
+}
+
+private struct MeterBarView: View {
+    let label: String
+    let value: Double
+    let gradient: [Color]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundColor(.white.opacity(0.55))
+            GeometryReader { geo in
+                let clamped = min(max(value, 0.0), 1.0)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.08))
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: gradient,
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(2, geo.size.width * clamped))
+                }
+            }
+            .frame(height: 6)
+        }
+    }
+}
