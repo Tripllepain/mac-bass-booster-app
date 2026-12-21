@@ -51,6 +51,16 @@ public struct AppStrings: Sendable {
         isUK ? "Вимкнено" : "Off"
     }
 
+    public var statusPausedBluetoothMic: String {
+        isUK ? "Пауза · Bluetooth-мікрофон" : "Paused · Bluetooth mic active"
+    }
+
+    public var bluetoothMicBanner: String {
+        isUK
+            ? "Тимчасово на паузі, поки активний Bluetooth-мікрофон. Відновиться автоматично."
+            : "Temporarily paused while Bluetooth microphone is active. Will resume automatically."
+    }
+
     public var statusPermissionRequired: String {
         isUK ? "Потрібен дозвіл на запис аудіо" : "Audio capture permission required"
     }

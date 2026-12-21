@@ -178,10 +178,21 @@ public struct BassDSPProcessor: Sendable {
     private var targetPreampLinear: Double = 1.0
     private var currentPreampLinear: Double = 1.0
 
-    // Limiter state
+    // Lookahead peak-hold limiter state (zero-alloc fixed ring buffers)
+    private static let maxLookaheadSamples: Int = 512
+    private static let limiterCeiling: Double = 0.90 // -0.9 dBFS headroom for Bluetooth AAC encoders
+
+    private var delayL: [Double]
+    private var delayR: [Double]
+    private var delayWriteIndex: Int = 0
+    private var lookaheadSamples: Int = 144
+    private var holdSamples: Int = 720
     private var limiterEnv: Double = 0.0
-    private var limiterAttackCoeff: Double = 0.0
+    private var limiterHoldCounter: Int = 0
     private var limiterReleaseCoeff: Double = 0.0
+    private var currentLimiterGain: Double = 1.0
+    private var limiterGainAttackCoeff: Double = 0.0
+    private var limiterGainReleaseCoeff: Double = 0.0
 
     // Bass energy detector (1-pole LPF ~120 Hz on output)
     private var bassEnergyLPF: Double = 0.0
@@ -192,12 +203,11 @@ public struct BassDSPProcessor: Sendable {
     private var outputMuteCurrent: Double = 1.0
     private var fadeStep: Double = 1.0 / 720.0
 
-    private static let limiterThreshold: Double = 0.85
-    private static let limiterCeiling: Double = 0.96
-
     public init(sampleRate: Double = 48000.0, parameters: DSPParameters = .default) {
         self.sampleRate = max(sampleRate, 8000.0)
         self.parameters = parameters
+        self.delayL = [Double](repeating: 0.0, count: Self.maxLookaheadSamples)
+        self.delayR = [Double](repeating: 0.0, count: Self.maxLookaheadSamples)
         self.targetPreampLinear = pow(10.0, parameters.preampDB / 20.0)
         self.currentPreampLinear = self.targetPreampLinear
         updateTimeConstants()
@@ -237,14 +247,25 @@ public struct BassDSPProcessor: Sendable {
         lowShelfFilter.reset()
         subPunchFilter.reset()
         antiMudFilter.reset()
+        for i in 0..<Self.maxLookaheadSamples {
+            delayL[i] = 0.0
+            delayR[i] = 0.0
+        }
+        delayWriteIndex = 0
         limiterEnv = 0.0
+        limiterHoldCounter = 0
+        currentLimiterGain = 1.0
         bassEnergyLPF = 0.0
     }
 
     private mutating func updateTimeConstants() {
-        // ~0.5 ms attack, ~80 ms release
-        limiterAttackCoeff = 1.0 - exp(-1.0 / (0.0005 * sampleRate))
-        limiterReleaseCoeff = 1.0 - exp(-1.0 / (0.080 * sampleRate))
+        // 3 ms lookahead, 15 ms peak hold, ~120 ms envelope release
+        lookaheadSamples = min(Self.maxLookaheadSamples - 1, max(1, Int((0.003 * sampleRate).rounded())))
+        holdSamples = max(1, Int((0.015 * sampleRate).rounded()))
+        limiterReleaseCoeff = 1.0 - exp(-1.0 / (0.120 * sampleRate))
+        // ~1.0 ms smooth gain attack (settles inside the 3 ms lookahead), ~100 ms gain release
+        limiterGainAttackCoeff = 1.0 - exp(-1.0 / (0.0010 * sampleRate))
+        limiterGainReleaseCoeff = 1.0 - exp(-1.0 / (0.100 * sampleRate))
         // ~120 Hz 1-pole low-pass for bass energy indicator
         bassEnergyLPFCoeff = 1.0 - exp(-2.0 * Double.pi * 120.0 / sampleRate)
         // ~15 ms linear ramp for click-free start/stop fade
@@ -280,11 +301,11 @@ public struct BassDSPProcessor: Sendable {
     @inline(__always)
     private static func softClip(_ x: Double) -> Double {
         let ax = abs(x)
-        if ax <= 0.95 {
+        if ax <= 0.94 {
             return x
         }
-        let excess = ax - 0.95
-        let compressed = 0.95 + 0.05 * tanh(excess / 0.05)
+        let kneeWidth = 0.045 // asymptotically caps at 0.985
+        let compressed = 0.94 + kneeWidth * tanh((ax - 0.94) / kneeWidth)
         return x >= 0.0 ? compressed : -compressed
     }
 
@@ -348,28 +369,47 @@ public struct BassDSPProcessor: Sendable {
         l *= currentPreampLinear
         r *= currentPreampLinear
 
-        // 6. Smart stereo-linked peak limiter + safety soft clip
+        // 6. Zero-alloc 3 ms lookahead + 15 ms hold brickwall limiter + safety soft clip
         if parameters.limiterEnabled {
+            delayL[delayWriteIndex] = l
+            delayR[delayWriteIndex] = r
+            var readIndex = delayWriteIndex - lookaheadSamples
+            if readIndex < 0 {
+                readIndex += Self.maxLookaheadSamples
+            }
+            let dl = delayL[readIndex]
+            let dr = delayR[readIndex]
+            delayWriteIndex += 1
+            if delayWriteIndex >= Self.maxLookaheadSamples {
+                delayWriteIndex = 0
+            }
+
             let level = max(abs(l), abs(r))
-            if level > limiterEnv {
-                limiterEnv += limiterAttackCoeff * (level - limiterEnv)
+            if level >= limiterEnv {
+                limiterEnv = level
+                limiterHoldCounter = holdSamples
+            } else if limiterHoldCounter > 0 {
+                limiterHoldCounter -= 1
             } else {
                 limiterEnv += limiterReleaseCoeff * (level - limiterEnv)
             }
 
-            var gain = 1.0
-            if limiterEnv > Self.limiterThreshold {
-                gain = Self.limiterCeiling / limiterEnv
-                if gain > 1.0 {
-                    gain = 1.0
-                }
-            }
-            if gain < minGainApplied {
-                minGainApplied = gain
+            let targetGain = limiterEnv > Self.limiterCeiling
+                ? min(1.0, Self.limiterCeiling / limiterEnv)
+                : 1.0
+
+            if targetGain < currentLimiterGain {
+                currentLimiterGain += limiterGainAttackCoeff * (targetGain - currentLimiterGain)
+            } else {
+                currentLimiterGain += limiterGainReleaseCoeff * (targetGain - currentLimiterGain)
             }
 
-            l = Self.softClip(l * gain)
-            r = Self.softClip(r * gain)
+            if currentLimiterGain < minGainApplied {
+                minGainApplied = currentLimiterGain
+            }
+
+            l = Self.softClip(dl * currentLimiterGain)
+            r = Self.softClip(dr * currentLimiterGain)
         }
 
         l *= fade

@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 
@@ -18,8 +19,23 @@ public enum EngineIssue: Equatable, Sendable {
 public enum EngineStatus: Equatable, Sendable {
     case stopped
     case running(deviceName: String?, sampleRate: Double)
+    case pausedForBluetoothMic(deviceName: String?)
     case permissionDenied(EngineIssue)
     case error(EngineIssue)
+}
+
+private struct ActiveDeviceSignature: Equatable {
+    let deviceID: AudioDeviceID
+    let sampleRate: Double
+    let hardwareInputBuffers: Int
+    let outputChannels: Int
+    let isBluetooth: Bool
+}
+
+private struct CoreAudioListenerToken {
+    let objectID: AudioObjectID
+    let address: AudioObjectPropertyAddress
+    let block: AudioObjectPropertyListenerBlock
 }
 
 /// Real-time Core Audio IOProc callback.
@@ -168,10 +184,15 @@ public final class SystemAudioEngine: @unchecked Sendable {
     private var shouldBeRunning: Bool = false
 
     private var targetOutputDeviceID = AudioObjectID(kAudioObjectUnknown)
+    private var isTargetBluetooth: Bool = false
+    private var activeDeviceSignature: ActiveDeviceSignature?
     private var savedSampleRate: Double?
     private var savedBufferFrameSize: UInt32?
 
-    private var defaultOutputListenerBlock: AudioObjectPropertyListenerBlock?
+    private var systemListenerTokens: [CoreAudioListenerToken] = []
+    private var outputDeviceListenerTokens: [CoreAudioListenerToken] = []
+    private var aggregateListenerTokens: [CoreAudioListenerToken] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var restartWorkItem: DispatchWorkItem?
 
     public init(parameters: DSPParameters = .default) {
@@ -211,22 +232,48 @@ public final class SystemAudioEngine: @unchecked Sendable {
 
     private func performStart() {
         shouldBeRunning = true
-        tearDownAudioPipeline()
+        tearDownAudioPipeline(restoreHardwareParams: false)
         DispatchQueue.main.async { [weak self] in
-            self?.installDefaultOutputListenerIfNeeded()
+            self?.installSystemAndWorkspaceObserversIfNeeded()
         }
 
         do {
             let outputDeviceID = try CoreAudioHelpers.defaultOutputDeviceID()
             let outputUID = try CoreAudioHelpers.deviceUID(for: outputDeviceID)
             let outputName = CoreAudioHelpers.deviceName(for: outputDeviceID)
+            let isBluetooth = CoreAudioHelpers.isBluetoothDevice(outputDeviceID)
             let hardwareInputBuffers = CoreAudioHelpers.inputBufferCount(for: outputDeviceID)
+            let outputChannels = CoreAudioHelpers.outputChannelCount(for: outputDeviceID)
 
             let originalSampleRate = CoreAudioHelpers.nominalSampleRate(for: outputDeviceID)
             let originalBufferFrames = CoreAudioHelpers.bufferFrameSize(for: outputDeviceID)
+
             targetOutputDeviceID = outputDeviceID
+            isTargetBluetooth = isBluetooth
             savedSampleRate = originalSampleRate
             savedBufferFrameSize = originalBufferFrames
+
+            let signature = ActiveDeviceSignature(
+                deviceID: outputDeviceID,
+                sampleRate: originalSampleRate,
+                hardwareInputBuffers: hardwareInputBuffers,
+                outputChannels: outputChannels,
+                isBluetooth: isBluetooth
+            )
+            activeDeviceSignature = signature
+
+            DispatchQueue.main.async { [weak self] in
+                self?.replaceOutputDeviceListeners(for: outputDeviceID)
+            }
+
+            // Bluetooth HFP/SCO guard: when a Bluetooth headset activates its mic, macOS drops it to
+            // low-rate mono SCO (16/24 kHz). Avoid creating an aggregate tap over SCO; stay paused
+            // with listeners armed so BassBooster resumes automatically once A2DP stereo returns.
+            if isBluetooth && (originalSampleRate < 32000.0 || outputChannels < 2) {
+                dspBridge.resetMeters()
+                status = .pausedForBluetoothMic(deviceName: outputName)
+                return
+            }
 
             // Exclude our own process from the global tap to strictly prevent feedback loops.
             let tapDescription: CATapDescription
@@ -262,11 +309,13 @@ public final class SystemAudioEngine: @unchecked Sendable {
 
             let tapUIDString = CoreAudioHelpers.tapUID(for: tapID) ?? tapDescription.uuid.uuidString
 
+            // Keep only kAudioAggregateDeviceMainSubDeviceKey (omit kAudioAggregateDeviceClockDeviceKey)
+            // so drift compensation is applied strictly to the tap sub-tap and never to the hardware
+            // Bluetooth output device.
             let aggregateDescription: [String: Any] = [
                 kAudioAggregateDeviceNameKey: "BassBooster Aggregate",
                 kAudioAggregateDeviceUIDKey: "com.local.BassBooster.agg.\(UUID().uuidString)",
                 kAudioAggregateDeviceMainSubDeviceKey: outputUID,
-                kAudioAggregateDeviceClockDeviceKey: outputUID,
                 kAudioAggregateDeviceIsPrivateKey: true,
                 kAudioAggregateDeviceIsStackedKey: false,
                 kAudioAggregateDeviceTapAutoStartKey: false,
@@ -279,7 +328,8 @@ public final class SystemAudioEngine: @unchecked Sendable {
                 kAudioAggregateDeviceTapListKey: [
                     [
                         kAudioSubTapUIDKey: tapUIDString,
-                        kAudioSubTapDriftCompensationKey: true
+                        kAudioSubTapDriftCompensationKey: true,
+                        kAudioSubTapDriftCompensationQualityKey: kAudioAggregateDriftCompensationHighQuality
                     ]
                 ]
             ]
@@ -290,18 +340,29 @@ public final class SystemAudioEngine: @unchecked Sendable {
                 &createdAggID
             )
             guard aggStatus == noErr, createdAggID != kAudioObjectUnknown else {
-                tearDownAudioPipeline()
+                tearDownAudioPipeline(restoreHardwareParams: false)
                 status = .error(.aggregateCreationFailed(aggStatus))
                 return
             }
             aggregateDeviceID = createdAggID
 
             // Keep aggregate sample rate aligned with the hardware device to avoid resampling glitches.
-            CoreAudioHelpers.setNominalSampleRate(originalSampleRate, for: aggregateDeviceID)
+            if !isBluetooth {
+                CoreAudioHelpers.setNominalSampleRate(originalSampleRate, for: aggregateDeviceID)
+            }
+            // Give wireless USB and Bluetooth devices comfortable callback headroom to prevent underrun crackles.
+            CoreAudioHelpers.setBufferFrameSize(max(originalBufferFrames ?? 512, 512), for: aggregateDeviceID)
+
             let sampleRate = CoreAudioHelpers.nominalSampleRate(for: aggregateDeviceID)
+            let aggregateInputBuffers = CoreAudioHelpers.inputBufferCount(for: aggregateDeviceID)
+            let expectedTapBuffers = CoreAudioHelpers.tapInputBufferCount(for: tapID)
+            let tapBufferOffset = aggregateInputBuffers >= expectedTapBuffers
+                ? max(hardwareInputBuffers, aggregateInputBuffers - expectedTapBuffers)
+                : hardwareInputBuffers
+
             dspBridge.configureAudioFormat(
                 sampleRate: sampleRate,
-                hardwareInputBufferOffset: hardwareInputBuffers
+                hardwareInputBufferOffset: tapBufferOffset
             )
 
             // Start muted and fade in smoothly right after IO begins.
@@ -315,23 +376,39 @@ public final class SystemAudioEngine: @unchecked Sendable {
                 &createdProcID
             )
             guard procStatus == noErr, let validProcID = createdProcID else {
-                tearDownAudioPipeline()
+                tearDownAudioPipeline(restoreHardwareParams: false)
                 status = .error(.ioProcRegistrationFailed(procStatus))
                 return
             }
             ioProcID = validProcID
 
+            // Prevent our IOProc from opening/pulling hardware mic input streams on full-duplex headsets.
+            if tapBufferOffset > 0, aggregateInputBuffers > tapBufferOffset {
+                CoreAudioHelpers.configureInputIOProcStreamUsage(
+                    deviceID: aggregateDeviceID,
+                    ioProcID: validProcID,
+                    totalInputStreams: aggregateInputBuffers,
+                    enableFromIndex: tapBufferOffset
+                )
+            }
+
             let startStatus = AudioDeviceStart(aggregateDeviceID, validProcID)
             guard startStatus == noErr else {
-                tearDownAudioPipeline()
+                tearDownAudioPipeline(restoreHardwareParams: false)
                 status = interpretStartFailure(status: startStatus)
                 return
             }
             isIOStarted = true
             dspBridge.setOutputMuted(false)
+
+            let runningAggID = aggregateDeviceID
+            DispatchQueue.main.async { [weak self] in
+                self?.replaceAggregateListeners(for: runningAggID)
+            }
+
             status = .running(deviceName: outputName, sampleRate: sampleRate)
         } catch let coreError as CoreAudioError {
-            tearDownAudioPipeline()
+            tearDownAudioPipeline(restoreHardwareParams: false)
             switch coreError {
             case .outputDeviceLookupFailed(let code):
                 status = .error(.outputDeviceLookupFailed(code))
@@ -343,7 +420,7 @@ public final class SystemAudioEngine: @unchecked Sendable {
                 status = .error(.missingProperty(detail))
             }
         } catch {
-            tearDownAudioPipeline()
+            tearDownAudioPipeline(restoreHardwareParams: false)
             status = .error(.unexpected(error.localizedDescription))
         }
     }
@@ -351,16 +428,17 @@ public final class SystemAudioEngine: @unchecked Sendable {
     private func performStop() {
         shouldBeRunning = false
         DispatchQueue.main.async { [weak self] in
-            self?.removeDefaultOutputListener()
+            self?.removeAllListenersAndObservers()
             self?.restartWorkItem?.cancel()
             self?.restartWorkItem = nil
         }
-        tearDownAudioPipeline()
+        tearDownAudioPipeline(restoreHardwareParams: true)
+        activeDeviceSignature = nil
         dspBridge.resetMeters()
         status = .stopped
     }
 
-    private func tearDownAudioPipeline() {
+    private func tearDownAudioPipeline(restoreHardwareParams: Bool) {
         if isIOStarted, aggregateDeviceID != kAudioObjectUnknown, let procID = ioProcID {
             // Smoothly ramp output to silence before stopping IO so coreaudiod hands back clean buffers.
             dspBridge.setOutputMuted(true)
@@ -375,6 +453,13 @@ public final class SystemAudioEngine: @unchecked Sendable {
                     break
                 }
                 Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
+
+        let oldAggID = aggregateDeviceID
+        if oldAggID != kAudioObjectUnknown {
+            DispatchQueue.main.async { [weak self] in
+                self?.removeAggregateListeners(matching: oldAggID)
             }
         }
 
@@ -395,8 +480,12 @@ public final class SystemAudioEngine: @unchecked Sendable {
             tapID = AudioObjectID(kAudioObjectUnknown)
         }
 
-        // Restore original hardware output device rate/buffer size if aggregate teardown shifted them.
-        if targetOutputDeviceID != kAudioObjectUnknown {
+        // Only restore sample rate / buffer size for wired/built-in devices on explicit stop.
+        // Never overwrite Bluetooth devices mid-transition or on device death.
+        if restoreHardwareParams,
+           !isTargetBluetooth,
+           targetOutputDeviceID != kAudioObjectUnknown,
+           CoreAudioHelpers.isDeviceAlive(targetOutputDeviceID) {
             if let savedRate = savedSampleRate {
                 CoreAudioHelpers.setNominalSampleRate(savedRate, for: targetOutputDeviceID)
             }
@@ -405,56 +494,246 @@ public final class SystemAudioEngine: @unchecked Sendable {
             }
         }
         targetOutputDeviceID = AudioObjectID(kAudioObjectUnknown)
+        isTargetBluetooth = false
         savedSampleRate = nil
         savedBufferFrameSize = nil
         dspBridge.setOutputMuted(false, immediate: true)
     }
 
-    private func installDefaultOutputListenerIfNeeded() {
-        guard defaultOutputListenerBlock == nil else { return }
+    private func addListener(
+        objectID: AudioObjectID,
+        selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
+        onChange: @escaping @Sendable () -> Void
+    ) -> CoreAudioListenerToken? {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
+            mSelector: selector,
+            mScope: scope,
             mElement: kAudioObjectPropertyElementMain
         )
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.scheduleRestartForDeviceChange()
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            onChange()
         }
-        let result = AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
+        let status = AudioObjectAddPropertyListenerBlock(
+            objectID,
             &address,
             DispatchQueue.main,
             block
         )
-        if result == noErr {
-            defaultOutputListenerBlock = block
+        guard status == noErr else { return nil }
+        return CoreAudioListenerToken(objectID: objectID, address: address, block: block)
+    }
+
+    private func removeListeners(_ tokens: inout [CoreAudioListenerToken]) {
+        for token in tokens {
+            var address = token.address
+            AudioObjectRemovePropertyListenerBlock(
+                token.objectID,
+                &address,
+                DispatchQueue.main,
+                token.block
+            )
+        }
+        tokens.removeAll()
+    }
+
+    private func removeAggregateListeners(matching deviceID: AudioObjectID) {
+        aggregateListenerTokens.removeAll { token in
+            guard token.objectID == deviceID else { return false }
+            var address = token.address
+            AudioObjectRemovePropertyListenerBlock(
+                token.objectID,
+                &address,
+                DispatchQueue.main,
+                token.block
+            )
+            return true
         }
     }
 
-    private func removeDefaultOutputListener() {
-        guard let block = defaultOutputListenerBlock else { return }
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        AudioObjectRemovePropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            DispatchQueue.main,
-            block
-        )
-        defaultOutputListenerBlock = nil
+    private func installSystemAndWorkspaceObserversIfNeeded() {
+        if systemListenerTokens.isEmpty {
+            let systemObj = AudioObjectID(kAudioObjectSystemObject)
+            if let outToken = addListener(
+                objectID: systemObj,
+                selector: kAudioHardwarePropertyDefaultOutputDevice,
+                onChange: { [weak self] in
+                    self?.scheduleReconfigure(immediateTeardownIfBluetoothMic: true)
+                }
+            ) {
+                systemListenerTokens.append(outToken)
+            }
+            if let inToken = addListener(
+                objectID: systemObj,
+                selector: kAudioHardwarePropertyDefaultInputDevice,
+                onChange: { [weak self] in
+                    self?.scheduleReconfigure(immediateTeardownIfBluetoothMic: false)
+                }
+            ) {
+                systemListenerTokens.append(inToken)
+            }
+        }
+
+        if workspaceObservers.isEmpty {
+            let nc = NSWorkspace.shared.notificationCenter
+            let sleepObserver = nc.addObserver(
+                forName: NSWorkspace.willSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.restartWorkItem?.cancel()
+                self.restartWorkItem = nil
+                self.audioControlQueue.async {
+                    guard self.shouldBeRunning else { return }
+                    self.tearDownAudioPipeline(restoreHardwareParams: false)
+                    self.activeDeviceSignature = nil
+                    self.dspBridge.resetMeters()
+                }
+            }
+            let wakeObserver = nc.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.scheduleRestartAfterDelay(1.2)
+            }
+            workspaceObservers = [sleepObserver, wakeObserver]
+        }
     }
 
-    private func scheduleRestartForDeviceChange() {
+    private func replaceOutputDeviceListeners(for deviceID: AudioDeviceID) {
+        removeListeners(&outputDeviceListenerTokens)
+        guard deviceID != kAudioObjectUnknown else { return }
+
+        let selectors: [(AudioObjectPropertySelector, AudioObjectPropertyScope, Bool)] = [
+            (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, true),
+            (kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyScopeInput, true),
+            (kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyScopeOutput, true),
+            (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, true)
+        ]
+
+        for (selector, scope, immediateBT) in selectors {
+            if let token = addListener(
+                objectID: deviceID,
+                selector: selector,
+                scope: scope,
+                onChange: { [weak self] in
+                    self?.scheduleReconfigure(immediateTeardownIfBluetoothMic: immediateBT)
+                }
+            ) {
+                outputDeviceListenerTokens.append(token)
+            }
+        }
+    }
+
+    private func replaceAggregateListeners(for deviceID: AudioDeviceID) {
+        removeListeners(&aggregateListenerTokens)
+        guard deviceID != kAudioObjectUnknown else { return }
+
+        let selectors: [(AudioObjectPropertySelector, AudioObjectPropertyScope)] = [
+            (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
+            (kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyScopeInput),
+            (kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyScopeOutput)
+        ]
+
+        for (selector, scope) in selectors {
+            if let token = addListener(
+                objectID: deviceID,
+                selector: selector,
+                scope: scope,
+                onChange: { [weak self] in
+                    self?.scheduleReconfigure(immediateTeardownIfBluetoothMic: true)
+                }
+            ) {
+                aggregateListenerTokens.append(token)
+            }
+        }
+    }
+
+    private func removeAllListenersAndObservers() {
+        removeListeners(&systemListenerTokens)
+        removeListeners(&outputDeviceListenerTokens)
+        removeListeners(&aggregateListenerTokens)
+
+        let nc = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            nc.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
+    }
+
+    private func scheduleReconfigure(immediateTeardownIfBluetoothMic: Bool = false) {
+        audioControlQueue.async { [weak self] in
+            guard let self, self.shouldBeRunning else { return }
+
+            let liveDeviceID = (try? CoreAudioHelpers.defaultOutputDeviceID()) ?? AudioDeviceID(kAudioObjectUnknown)
+            let liveIsBluetooth = liveDeviceID != kAudioObjectUnknown && CoreAudioHelpers.isBluetoothDevice(liveDeviceID)
+            let liveRate = liveDeviceID != kAudioObjectUnknown ? CoreAudioHelpers.nominalSampleRate(for: liveDeviceID) : 0.0
+            let liveInputBuffers = liveDeviceID != kAudioObjectUnknown ? CoreAudioHelpers.inputBufferCount(for: liveDeviceID) : 0
+            let liveOutputChannels = liveDeviceID != kAudioObjectUnknown ? CoreAudioHelpers.outputChannelCount(for: liveDeviceID) : 0
+            let liveAlive = liveDeviceID != kAudioObjectUnknown && CoreAudioHelpers.isDeviceAlive(liveDeviceID)
+
+            let liveSignature = ActiveDeviceSignature(
+                deviceID: liveDeviceID,
+                sampleRate: liveRate,
+                hardwareInputBuffers: liveInputBuffers,
+                outputChannels: liveOutputChannels,
+                isBluetooth: liveIsBluetooth
+            )
+
+            // Immediate protection: if Bluetooth output switched into HFP/SCO mic profile or disappeared,
+            // tear down the aggregate device immediately so there is zero crackling during settle time.
+            let isLiveBluetoothHFP = liveIsBluetooth && (liveRate < 32000.0 || liveOutputChannels < 2)
+            if immediateTeardownIfBluetoothMic && self.isIOStarted {
+                if !liveAlive || isLiveBluetoothHFP {
+                    let pausedName = liveDeviceID != kAudioObjectUnknown ? CoreAudioHelpers.deviceName(for: liveDeviceID) : nil
+                    self.tearDownAudioPipeline(restoreHardwareParams: false)
+                    self.activeDeviceSignature = liveSignature
+                    self.dspBridge.resetMeters()
+                    if isLiveBluetoothHFP {
+                        self.status = .pausedForBluetoothMic(deviceName: pausedName)
+                    }
+                    // Keep monitoring the live output device for when A2DP stereo returns.
+                    if liveDeviceID != kAudioObjectUnknown {
+                        DispatchQueue.main.async { [weak self] in
+                            self?.replaceOutputDeviceListeners(for: liveDeviceID)
+                        }
+                    }
+                    return
+                }
+            }
+
+            // Ignore unrelated input-device changes when the running output pipeline is unchanged & healthy.
+            if case .running = self.status,
+               self.activeDeviceSignature == liveSignature,
+               self.aggregateDeviceID != kAudioObjectUnknown,
+               CoreAudioHelpers.isDeviceAlive(self.aggregateDeviceID) {
+                return
+            }
+
+            // Also avoid thrashing if already paused for the exact same Bluetooth HFP mic signature.
+            if case .pausedForBluetoothMic = self.status,
+               self.activeDeviceSignature == liveSignature,
+               isLiveBluetoothHFP {
+                return
+            }
+
+            let delay: TimeInterval = (self.isTargetBluetooth || liveIsBluetooth) ? 0.85 : 0.35
+            DispatchQueue.main.async { [weak self] in
+                self?.scheduleRestartAfterDelay(delay)
+            }
+        }
+    }
+
+    private func scheduleRestartAfterDelay(_ delay: TimeInterval) {
         restartWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.audioControlQueue.async {
                 guard self.shouldBeRunning else { return }
                 switch self.status {
-                case .running, .error:
+                case .running, .pausedForBluetoothMic, .error:
                     self.performStart()
                 case .stopped, .permissionDenied:
                     break
@@ -462,7 +741,7 @@ public final class SystemAudioEngine: @unchecked Sendable {
             }
         }
         restartWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     private func interpretTapCreationFailure(status: OSStatus) -> EngineStatus {

@@ -128,6 +128,8 @@ public struct PopoverContentView: View {
         switch appState.engineStatus {
         case .running:
             return Color(red: 0.22, green: 0.90, blue: 0.52)
+        case .pausedForBluetoothMic:
+            return .orange
         case .stopped:
             return Color.gray
         case .permissionDenied, .error:
@@ -141,6 +143,8 @@ public struct PopoverContentView: View {
             let resolvedName = deviceName ?? s.defaultDeviceFallback
             let khz = String(format: "%.1f %@", sr / 1000.0, s.khzUnit)
             return "\(resolvedName) · \(khz)"
+        case .pausedForBluetoothMic:
+            return s.statusPausedBluetoothMic
         case .stopped:
             return s.statusStopped
         case .permissionDenied:
@@ -190,6 +194,26 @@ public struct PopoverContentView: View {
                             .stroke(Color.orange.opacity(0.35), lineWidth: 1)
                     )
             )
+        case .pausedForBluetoothMic:
+            HStack(spacing: 8) {
+                Image(systemName: "mic.fill")
+                    .foregroundColor(.orange)
+                    .font(.system(size: 12))
+                Text(s.bluetoothMicBanner)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.84))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.orange.opacity(0.12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color.orange.opacity(0.30), lineWidth: 1)
+                    )
+            )
         case .running where appState.showNoAudioHint:
             HStack(spacing: 8) {
                 Image(systemName: "speaker.wave.1")
@@ -222,7 +246,7 @@ public struct PopoverContentView: View {
             EQCurveView(
                 parameters: appState.parameters,
                 sampleRate: activeSampleRate,
-                isEngineActive: appState.isEngineActive
+                isEngineActive: appState.isProcessingAudio
             )
 
             HStack(spacing: 10) {
