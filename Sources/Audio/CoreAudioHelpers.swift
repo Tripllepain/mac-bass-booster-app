@@ -218,6 +218,141 @@ public enum CoreAudioHelpers {
         return buffers.count
     }
 
+    public static func outputChannelCount(for deviceID: AudioDeviceID) -> Int {
+        guard deviceID != kAudioObjectUnknown else { return 0 }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        let sizeStatus = AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &dataSize)
+        guard sizeStatus == noErr, dataSize >= UInt32(MemoryLayout<AudioBufferList>.size) else {
+            return 0
+        }
+
+        let rawPtr = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(dataSize),
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { rawPtr.deallocate() }
+
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, rawPtr)
+        guard status == noErr else {
+            return 0
+        }
+
+        let bufferListPtr = rawPtr.assumingMemoryBound(to: AudioBufferList.self)
+        let buffers = UnsafeMutableAudioBufferListPointer(bufferListPtr)
+        return buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    public static func transportType(for deviceID: AudioDeviceID) -> UInt32 {
+        guard deviceID != kAudioObjectUnknown else { return 0 }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var transport: UInt32 = 0
+        var dataSize = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &transport)
+        return status == noErr ? transport : 0
+    }
+
+    public static func isBluetoothDevice(_ deviceID: AudioDeviceID) -> Bool {
+        let transport = transportType(for: deviceID)
+        return transport == kAudioDeviceTransportTypeBluetooth
+            || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    public static func isDeviceAlive(_ deviceID: AudioDeviceID) -> Bool {
+        guard deviceID != kAudioObjectUnknown else { return false }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var alive: UInt32 = 0
+        var dataSize = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &alive)
+        return status == noErr && alive != 0
+    }
+
+    public static func tapStreamFormat(for tapID: AudioObjectID) -> AudioStreamBasicDescription? {
+        guard tapID != kAudioObjectUnknown else { return nil }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var format = AudioStreamBasicDescription()
+        var dataSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        let status = AudioObjectGetPropertyData(tapID, &address, 0, nil, &dataSize, &format)
+        return status == noErr ? format : nil
+    }
+
+    public static func tapInputBufferCount(for tapID: AudioObjectID) -> Int {
+        guard let format = tapStreamFormat(for: tapID) else {
+            return 1
+        }
+        let isNonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        if isNonInterleaved {
+            return max(1, Int(format.mChannelsPerFrame))
+        }
+        return 1
+    }
+
+    /// Explicitly disables hardware input streams (e.g. a full-duplex USB headset mic)
+    /// for our aggregate device IOProc so only the process tap input stream(s) are opened.
+    @discardableResult
+    public static func configureInputIOProcStreamUsage(
+        deviceID: AudioDeviceID,
+        ioProcID: AudioDeviceIOProcID,
+        totalInputStreams: Int,
+        enableFromIndex: Int
+    ) -> OSStatus {
+        guard deviceID != kAudioObjectUnknown, totalInputStreams > 0 else {
+            return kAudioHardwareBadObjectError
+        }
+
+        let headerOffset = MemoryLayout<AudioHardwareIOProcStreamUsage>.offset(of: \.mStreamIsOn) ?? 12
+        let totalSize = headerOffset + totalInputStreams * MemoryLayout<UInt32>.stride
+        let rawPtr = UnsafeMutableRawPointer.allocate(
+            byteCount: totalSize,
+            alignment: MemoryLayout<AudioHardwareIOProcStreamUsage>.alignment
+        )
+        defer { rawPtr.deallocate() }
+        memset(rawPtr, 0, totalSize)
+
+        let ioProcPtr: UnsafeMutableRawPointer = unsafeBitCast(ioProcID, to: UnsafeMutableRawPointer.self)
+        rawPtr.storeBytes(of: ioProcPtr, toByteOffset: 0, as: UnsafeMutableRawPointer.self)
+        rawPtr.storeBytes(of: UInt32(totalInputStreams), toByteOffset: 8, as: UInt32.self)
+
+        for i in 0..<totalInputStreams {
+            let isOn: UInt32 = i >= enableFromIndex ? 1 : 0
+            rawPtr.storeBytes(
+                of: isOn,
+                toByteOffset: headerOffset + i * MemoryLayout<UInt32>.stride,
+                as: UInt32.self
+            )
+        }
+
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyIOProcStreamUsage,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        return AudioObjectSetPropertyData(
+            deviceID,
+            &address,
+            0,
+            nil,
+            UInt32(totalSize),
+            rawPtr
+        )
+    }
+
     public static func tapUID(for tapID: AudioObjectID) -> String? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioTapPropertyUID,

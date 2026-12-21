@@ -322,6 +322,57 @@ struct DSPTestsRunner {
             print("PASS: Smooth mute fade-out/fade-in test (tail=\(tailPeak), recovered=\(String(format: "%.3f", recoveredPeak)))")
         }
 
+        // 10. Lookahead limiter clean bass waveform test (no square-wave clipping)
+        do {
+            var proc = BassDSPProcessor(
+                sampleRate: sr,
+                parameters: DSPParameters(
+                    isEnabled: true,
+                    bassGainDB: 12.0,
+                    bassFrequencyHz: 90.0,
+                    subPunchDB: 0.0,
+                    antiMudEnabled: false,
+                    limiterEnabled: true,
+                    preampDB: 0.0,
+                    hpfFrequencyHz: 25.0
+                )
+            )
+            var inPeak = 0.0
+            var outPeak = 0.0
+            var bassAccum = 0.0
+            var minGain = 1.0
+            var steadyMaxPeak: Double = 0.0
+            var steadySumSq: Double = 0.0
+            let totalSamples = 48000
+            let settleSamples = 24000
+
+            for n in 0..<totalSamples {
+                let x = Float(sin(2.0 * Double.pi * 55.0 * Double(n) / sr))
+                let (yl, yr) = proc.processSample(
+                    left: x,
+                    right: x,
+                    inputPeakAccum: &inPeak,
+                    outputPeakAccum: &outPeak,
+                    bassEnergyAccum: &bassAccum,
+                    minGainApplied: &minGain
+                )
+                check(yl.isFinite && yr.isFinite, "Lookahead limiter produced non-finite sample")
+                if n >= settleSamples {
+                    let s = Double(yl)
+                    steadyMaxPeak = max(steadyMaxPeak, abs(s))
+                    steadySumSq += s * s
+                }
+            }
+            let rms = sqrt(steadySumSq / Double(totalSamples - settleSamples))
+            let crestFactor = steadyMaxPeak / max(1e-12, rms)
+            check(steadyMaxPeak <= 0.96, "Lookahead limiter steady peak exceeded 0.96: \(steadyMaxPeak)")
+            check(
+                crestFactor >= 1.30 && crestFactor <= 1.50,
+                "Expected clean sine crest factor ~1.414 (not clipped square wave), got \(crestFactor)"
+            )
+            print("PASS: Lookahead limiter clean bass waveform test (peak=\(String(format: "%.4f", steadyMaxPeak)), crest=\(String(format: "%.3f", crestFactor)), minGain=\(String(format: "%.3f", minGain)))")
+        }
+
         if failures.isEmpty {
             print("\nALL DSP TESTS PASSED!")
         } else {

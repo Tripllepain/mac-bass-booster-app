@@ -25,6 +25,13 @@ public final class AppState: ObservableObject {
     @Published public private(set) var meters: MeterSnapshot = .zero
     @Published public private(set) var isEngineActive: Bool = false
 
+    public var isProcessingAudio: Bool {
+        if case .running = engineStatus {
+            return true
+        }
+        return false
+    }
+
     public var strings: AppStrings {
         AppStrings(language: language)
     }
@@ -112,29 +119,40 @@ public final class AppState: ObservableObject {
 
     private func handleStatusChange(_ newStatus: EngineStatus) {
         engineStatus = newStatus
-        let running: Bool
+        let armed: Bool
+        let processing: Bool
         switch newStatus {
         case .running:
-            running = true
+            armed = true
+            processing = true
             activeStartDate = Date()
             showNoAudioHint = false
             startMeterTimer()
+        case .pausedForBluetoothMic:
+            armed = true
+            processing = false
+            activeStartDate = nil
+            showNoAudioHint = false
+            meters = .zero
+            stopMeterTimer()
         case .permissionDenied:
-            running = false
+            armed = false
+            processing = false
             activeStartDate = nil
             hasConfirmedAudioInSession = false
             showNoAudioHint = false
             meters = .zero
             stopMeterTimer()
         case .stopped, .error:
-            running = false
+            armed = false
+            processing = false
             activeStartDate = nil
             showNoAudioHint = false
             meters = .zero
             stopMeterTimer()
         }
-        isEngineActive = running
-        onStatusIconNeedsUpdate?(running)
+        isEngineActive = armed
+        onStatusIconNeedsUpdate?(processing)
     }
 
     private func startMeterTimer() {
