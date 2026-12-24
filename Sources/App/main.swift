@@ -57,7 +57,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             appState.maxPopoverHeight = max(420, screenHeight - 48)
             hostingController.view.layoutSubtreeIfNeeded()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
+            popover.contentViewController?.view.window?.makeKey()
+            DispatchQueue.main.async { [weak self] in
+                self?.popover.contentViewController?.view.window?.makeKey()
+            }
         }
     }
 
