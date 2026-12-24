@@ -218,6 +218,82 @@ public enum CoreAudioHelpers {
         return buffers.count
     }
 
+    public static func inputStreamCount(for deviceID: AudioDeviceID) -> Int {
+        guard deviceID != kAudioObjectUnknown else { return 0 }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        let status = AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &dataSize)
+        guard status == noErr, dataSize > 0 else {
+            return 0
+        }
+        return Int(dataSize) / MemoryLayout<AudioStreamID>.stride
+    }
+
+    public static func hasAnyOtherProcessPlayingAudio() -> Bool {
+        let myPID = getpid()
+        var listAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var listSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &listAddress,
+            0,
+            nil,
+            &listSize
+        ) == noErr, listSize > 0 else {
+            return false
+        }
+
+        let count = Int(listSize) / MemoryLayout<AudioObjectID>.stride
+        var objects = [AudioObjectID](repeating: AudioObjectID(kAudioObjectUnknown), count: count)
+        var actualSize = listSize
+        let listStatus = objects.withUnsafeMutableBytes { bytes in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &listAddress,
+                0,
+                nil,
+                &actualSize,
+                bytes.baseAddress!
+            )
+        }
+        guard listStatus == noErr else { return false }
+
+        var pidAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyPID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var runningOutAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunningOutput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        for obj in objects where obj != kAudioObjectUnknown {
+            var objPID: pid_t = 0
+            var pidSize = UInt32(MemoryLayout<pid_t>.size)
+            if AudioObjectGetPropertyData(obj, &pidAddress, 0, nil, &pidSize, &objPID) == noErr,
+               objPID == myPID {
+                continue
+            }
+            var isRunningOut: UInt32 = 0
+            var runSize = UInt32(MemoryLayout<UInt32>.size)
+            if AudioObjectGetPropertyData(obj, &runningOutAddress, 0, nil, &runSize, &isRunningOut) == noErr,
+               isRunningOut != 0 {
+                return true
+            }
+        }
+        return false
+    }
+
     public static func outputChannelCount(for deviceID: AudioDeviceID) -> Int {
         guard deviceID != kAudioObjectUnknown else { return 0 }
         var address = AudioObjectPropertyAddress(

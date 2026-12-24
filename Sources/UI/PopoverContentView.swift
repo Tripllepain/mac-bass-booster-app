@@ -104,23 +104,50 @@ public struct PopoverContentView: View {
                     Circle()
                         .fill(statusDotColor)
                         .frame(width: 7, height: 7)
-                    Text(statusSubtitle)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.68))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    statusSubtitleView
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 6)
 
             Toggle("", isOn: Binding(
                 get: { appState.isEngineActive },
                 set: { _ in appState.toggleEngine() }
             ))
-            .toggleStyle(.switch)
+            .toggleStyle(AccentSwitchToggleStyle(
+                onColor: appState.isProcessingAudio
+                    ? Color(red: 0.18, green: 0.78, blue: 0.48)
+                    : .orange,
+                width: 38,
+                height: 21
+            ))
             .labelsHidden()
-            .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder
+    private var statusSubtitleView: some View {
+        switch appState.engineStatus {
+        case .running(let deviceName, let sr):
+            HStack(spacing: 4) {
+                Text(deviceName ?? s.defaultDeviceFallback)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(String(format: "· %.1f %@", sr / 1000.0, s.khzUnit))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.62))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+            }
+        default:
+            Text(statusSubtitle)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(.white.opacity(0.68))
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
     }
 
@@ -400,8 +427,11 @@ public struct PopoverContentView: View {
                     get: { appState.parameters.antiMudEnabled },
                     set: { appState.parameters.antiMudEnabled = $0 }
                 ))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+                .toggleStyle(AccentSwitchToggleStyle(
+                    onColor: Color(red: 0.18, green: 0.60, blue: 0.96),
+                    width: 32,
+                    height: 18
+                ))
                 .labelsHidden()
             }
 
@@ -421,8 +451,11 @@ public struct PopoverContentView: View {
                     get: { appState.parameters.limiterEnabled },
                     set: { appState.parameters.limiterEnabled = $0 }
                 ))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+                .toggleStyle(AccentSwitchToggleStyle(
+                    onColor: Color(red: 0.18, green: 0.60, blue: 0.96),
+                    width: 32,
+                    height: 18
+                ))
                 .labelsHidden()
             }
 
@@ -433,22 +466,7 @@ public struct PopoverContentView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
                 Spacer()
-                Picker("", selection: Binding(
-                    get: {
-                        let hz = appState.parameters.hpfFrequencyHz
-                        if hz >= 48 { return 55.0 }
-                        if hz >= 34 { return 40.0 }
-                        return 25.0
-                    },
-                    set: { appState.parameters.hpfFrequencyHz = $0 }
-                )) {
-                    Text("25 Hz").tag(25.0)
-                    Text("40 Hz").tag(40.0)
-                    Text("55 Hz").tag(55.0)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 165)
-                .controlSize(.small)
+                subsonicSegmentedPicker
             }
         }
         .padding(.horizontal, 10)
@@ -459,6 +477,57 @@ public struct PopoverContentView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                )
+        )
+    }
+
+    private var subsonicSegmentedPicker: some View {
+        let options: [Double] = [25.0, 40.0, 55.0]
+        let selected: Double = {
+            let hz = appState.parameters.hpfFrequencyHz
+            if hz >= 48 { return 55.0 }
+            if hz >= 34 { return 40.0 }
+            return 25.0
+        }()
+
+        return HStack(spacing: 2) {
+            ForEach(options, id: \.self) { hz in
+                let isSelected = abs(selected - hz) < 0.5
+                Button {
+                    appState.parameters.hpfFrequencyHz = hz
+                } label: {
+                    Text("\(Int(hz)) Hz")
+                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundColor(isSelected ? .white : .white.opacity(0.70))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(
+                                    isSelected
+                                        ? Color(red: 0.20, green: 0.62, blue: 0.94).opacity(0.55)
+                                        : Color.clear
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                        .stroke(
+                                            isSelected ? Color.cyan.opacity(0.75) : Color.clear,
+                                            lineWidth: 0.8
+                                        )
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .frame(width: 165)
+        .background(
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .stroke(Color.white.opacity(0.09), lineWidth: 0.8)
                 )
         )
     }
@@ -577,6 +646,46 @@ private struct ParameterSliderRow: View {
                 .tint(accent)
                 .controlSize(.small)
         }
+    }
+}
+
+private struct AccentSwitchToggleStyle: ToggleStyle {
+    var onColor: Color = Color(red: 0.16, green: 0.56, blue: 0.98)
+    var width: CGFloat = 34
+    var height: CGFloat = 19
+
+    func makeBody(configuration: Configuration) -> some View {
+        let thumbSize = height - 4
+        let thumbOffset = (width - thumbSize - 4) * 0.5
+
+        Button {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                configuration.isOn.toggle()
+            }
+        } label: {
+            ZStack {
+                Capsule()
+                    .fill(configuration.isOn ? onColor : Color.white.opacity(0.16))
+                    .overlay(
+                        Capsule()
+                            .stroke(
+                                configuration.isOn
+                                    ? Color.white.opacity(0.18)
+                                    : Color.white.opacity(0.12),
+                                lineWidth: 0.8
+                            )
+                    )
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .shadow(color: Color.black.opacity(0.28), radius: 1.5, x: 0, y: 1)
+                    .offset(x: configuration.isOn ? thumbOffset : -thumbOffset)
+            }
+            .frame(width: width, height: height)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
     }
 }
 
